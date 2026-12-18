@@ -423,13 +423,18 @@ async def stream_interview_turn(
         if provider == "vertex"
         else settings.GEMINI_INTERVIEW_MODEL
     )
+    thinking_config = (
+        types.ThinkingConfig(thinking_level="minimal")
+        if interview_model.startswith("gemini-3")
+        else types.ThinkingConfig(thinking_budget=0)
+    )
 
     stream = await client.aio.models.generate_content_stream(
         model=interview_model,
         contents=contents,
         config=types.GenerateContentConfig(
             system_instruction=system_prompt,
-            thinking_config=types.ThinkingConfig(thinking_budget=0),
+            thinking_config=thinking_config,
             temperature=0.7,
             max_output_tokens=512,
         ),

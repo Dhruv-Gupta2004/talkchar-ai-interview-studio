@@ -70,17 +70,17 @@ def get_settings() -> Settings:
         ).strip(),
         GEMINI_API_KEY=os.getenv("GEMINI_API_KEY", "").strip(),
         GEMINI_INTERVIEW_MODEL=os.getenv(
-            "GEMINI_INTERVIEW_MODEL", "gemini-2.5-flash-lite"
+            "GEMINI_INTERVIEW_MODEL", "gemini-3.5-flash-lite"
         ).strip(),
         GEMINI_EVAL_MODEL=os.getenv(
-            "GEMINI_EVAL_MODEL", "gemini-2.5-flash"
+            "GEMINI_EVAL_MODEL", "gemini-3.5-flash-lite"
         ).strip(),
         GROQ_API_KEY=os.getenv("GROQ_API_KEY", "").strip(),
         GROQ_INTERVIEW_MODEL=os.getenv(
-            "GROQ_INTERVIEW_MODEL", "llama-3.3-70b-versatile"
+            "GROQ_INTERVIEW_MODEL", "openai/gpt-oss-120b"
         ).strip(),
         GROQ_EVAL_MODEL=os.getenv(
-            "GROQ_EVAL_MODEL", "llama-3.3-70b-versatile"
+            "GROQ_EVAL_MODEL", "openai/gpt-oss-120b"
         ).strip(),
         CARTESIA_API_KEY=os.getenv("CARTESIA_API_KEY", "").strip(),
         CARTESIA_VOICE_ID=os.getenv(
@@ -116,7 +116,10 @@ def resolve_llm_provider(settings: Settings | None = None) -> LLMProvider:
         )
 
     if mode == "auto":
-        if cfg.GOOGLE_CLOUD_PROJECT:
+        has_vertex_project = bool(cfg.GOOGLE_CLOUD_PROJECT) and (
+            cfg.GOOGLE_CLOUD_PROJECT != "your-gcp-project-id"
+        )
+        if has_vertex_project:
             return "vertex"
         if cfg.GEMINI_API_KEY:
             return "gemini_api"
@@ -129,9 +132,12 @@ def resolve_llm_provider(settings: Settings | None = None) -> LLMProvider:
             "  3. GROQ_API_KEY=<key> (Groq Llama fallback)"
         )
 
-    if mode == "vertex" and not cfg.GOOGLE_CLOUD_PROJECT:
+    if mode == "vertex" and (
+        not cfg.GOOGLE_CLOUD_PROJECT
+        or cfg.GOOGLE_CLOUD_PROJECT == "your-gcp-project-id"
+    ):
         raise RuntimeError(
-            "LLM_PROVIDER=vertex requires GOOGLE_CLOUD_PROJECT in backend/.env."
+            "LLM_PROVIDER=vertex requires a real GOOGLE_CLOUD_PROJECT in backend/.env."
         )
     if mode == "gemini_api" and not cfg.GEMINI_API_KEY:
         raise RuntimeError(

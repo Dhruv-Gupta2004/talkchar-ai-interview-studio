@@ -98,6 +98,15 @@ async def health_check() -> dict[str, str]:
     return {"status": "ok"}
 
 
+@app.get("/")
+async def root() -> dict[str, str]:
+    """Provide a useful response when the backend URL is opened directly."""
+    return {
+        "service": "TalkChar v4 AI Interviewer",
+        "health": "/api/health",
+    }
+
+
 @app.post("/api/interview/start", response_model=InterviewStartResponse)
 async def start_interview(
     resume: UploadFile = File(...),
@@ -129,7 +138,7 @@ async def start_interview(
     except Exception as exc:
         raise HTTPException(
             status_code=502,
-            detail=f"Failed to parse resume via Vertex AI: {exc}",
+            detail=f"Failed to parse resume via the configured LLM provider: {exc}",
         ) from exc
 
     session = session_store.create_session(clean_role, validated_difficulty, blueprint)
@@ -157,7 +166,7 @@ async def evaluate_interview_session(session_id: str) -> ScorecardResponse:
     except Exception as exc:
         raise HTTPException(
             status_code=502,
-            detail=f"Failed to evaluate interview via Vertex AI: {exc}",
+            detail=f"Failed to evaluate interview via the configured LLM provider: {exc}",
         ) from exc
 
     session_store.set_scorecard(session_id, scorecard)
