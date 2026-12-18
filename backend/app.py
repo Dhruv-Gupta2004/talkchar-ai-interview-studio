@@ -15,17 +15,18 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, W
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import TypeAdapter, ValidationError
 
-from config import DEBUG_LOG_DIR, ENABLE_DEBUG_LOGS
+from config import DEBUG_LOG_DIR, ENABLE_DEBUG_LOGS, get_frontend_origins
 from llm_service import evaluate_interview, parse_resume_pdf, stream_interview_turn
 from schemas import Difficulty, InterviewStartResponse, ScorecardResponse, Stage
 from session_store import session_store
 from tts_service import synthesize_sentence
 
 app = FastAPI(title="TalkChar v4 AI Interviewer")
+_allowed_frontend_origins = get_frontend_origins()
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=list(_allowed_frontend_origins),
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -176,6 +177,11 @@ async def evaluate_interview_session(session_id: str) -> ScorecardResponse:
 @app.websocket("/ws/interview/{session_id}")
 async def interview_websocket(websocket: WebSocket, session_id: str) -> None:
     """Real-time bidirectional interview WebSocket supporting barge-in interruption."""
+    origin = websocket.headers.get("origin")
+    if origin and origin not in _allowed_frontend_origins:
+        await websocket.close(code=1008, reason="Origin not allowed")
+        return
+
     session = session_store.get_session(session_id)
     if session is None:
         await websocket.accept()

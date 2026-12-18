@@ -1,0 +1,34 @@
+services:
+  - type: web
+    name: talkchar-backend
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: LLM_PROVIDER
+        value: gemini_api
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_INTERVIEW_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_EVAL_MODEL
+        value: gemini-3.5-flash-lite
+      - key: CARTESIA_API_KEY
+        sync: false
+      - key: CARTESIA_VOICE_ID
+        value: 6ccbfb76-1fc6-48f7-b71d-91ac6298247b
+      - key: CARTESIA_MODEL
+        value: sonic-3
+      - key: CARTESIA_LANGUAGE
+        value: en
+      - key: ENABLE_DEBUG_LOGS
+        value: "false"
+      - key: DEBUG_LOG_DIR
+        value: /tmp/talkchar-debug-logs
+      - key: FRONTEND_ORIGINS
+        sync: false

@@ -25,6 +25,30 @@ def _parse_bool(value: str | None, default: bool = True) -> bool:
     return value.strip().lower() in ("1", "true", "yes")
 
 
+def get_frontend_origins() -> tuple[str, ...]:
+    """Return the browser origins allowed to call the backend."""
+    configured = os.getenv(
+        "FRONTEND_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173",
+    )
+    origins = tuple(
+        dict.fromkeys(
+            origin.strip().rstrip("/")
+            for origin in configured.split(",")
+            if origin.strip()
+        )
+    )
+    if not origins:
+        raise RuntimeError(
+            "FRONTEND_ORIGINS must contain at least one comma-separated origin."
+        )
+    if "*" in origins:
+        raise RuntimeError(
+            "FRONTEND_ORIGINS must list explicit origins; '*' is not allowed."
+        )
+    return origins
+
+
 @dataclass(frozen=True)
 class Settings:
     """Runtime configuration loaded from environment variables."""

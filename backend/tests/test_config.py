@@ -2,8 +2,9 @@
 
 import unittest
 from dataclasses import replace
+from unittest.mock import patch
 
-from config import get_settings, resolve_llm_provider
+from config import get_frontend_origins, get_settings, resolve_llm_provider
 
 
 class ResolveLlmProviderTests(unittest.TestCase):
@@ -63,6 +64,40 @@ class ResolveLlmProviderTests(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError, "No LLM provider configured"):
             resolve_llm_provider(settings)
+
+
+class FrontendOriginsTests(unittest.TestCase):
+    def test_defaults_allow_local_vite_origins(self) -> None:
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(
+                get_frontend_origins(),
+                ("http://localhost:5173", "http://127.0.0.1:5173"),
+            )
+
+    def test_trims_trailing_slashes_and_removes_duplicates(self) -> None:
+        with patch.dict(
+            "os.environ",
+            {
+                "FRONTEND_ORIGINS": (
+                    " https://talkchar.vercel.app/ , "
+                    "http://localhost:5173,https://talkchar.vercel.app "
+                )
+            },
+        ):
+            self.assertEqual(
+                get_frontend_origins(),
+                ("https://talkchar.vercel.app", "http://localhost:5173"),
+            )
+
+    def test_rejects_an_empty_origin_list(self) -> None:
+        with patch.dict("os.environ", {"FRONTEND_ORIGINS": " , "}):
+            with self.assertRaisesRegex(RuntimeError, "FRONTEND_ORIGINS"):
+                get_frontend_origins()
+
+    def test_rejects_a_wildcard_origin(self) -> None:
+        with patch.dict("os.environ", {"FRONTEND_ORIGINS": "*"}):
+            with self.assertRaisesRegex(RuntimeError, "explicit origins"):
+                get_frontend_origins()
 
 
 if __name__ == "__main__":

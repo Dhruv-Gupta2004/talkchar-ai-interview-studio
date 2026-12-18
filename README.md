@@ -19,6 +19,7 @@
   <a href="#-what-talkchar-does">What it does</a> ·
   <a href="#-architecture-at-a-glance">Architecture</a> ·
   <a href="#-run-it-locally">Run locally</a> ·
+  <a href="#-deploy-to-vercel-and-render">Deploy</a> ·
   <a href="#-how-the-live-interview-works">How it works</a> ·
   <a href="#-api-and-websocket">API</a> ·
   <a href="#-talking-points">Talking points</a>
@@ -295,6 +296,88 @@ Open <http://localhost:5173>, allow microphone access if you want voice input,
 and start an interview. Typed answers work as an alternative. Stop each
 service with **Ctrl+C** in its terminal. Restart the backend after editing
 `backend/.env`.
+
+## ☁️ Deploy to Vercel and Render
+
+The recommended split is **Vercel for the static React/Vite frontend** and
+**Render for the FastAPI backend**. The frontend is served globally; Render
+supports the backend's persistent WebSocket interview turns. The root
+[`render.yaml`](./render.yaml) is a Render Blueprint for the backend. Vercel
+does not need an extra config file: set its project root to `frontend`.
+
+### 1. Push the deployment files to GitHub
+
+Commit and push `render.yaml`, `frontend/.env.example`, and the backend origin
+configuration before creating the services. Do not commit `backend/.env` or
+put real provider keys in frontend variables.
+
+### 2. Deploy the backend on Render
+
+1. In Render, choose **New → Blueprint** and connect the GitHub repository
+   containing TalkChar.
+2. Render finds `render.yaml` and creates the `talkchar-backend` Web Service.
+   The config sets `backend` as its root, installs `backend/requirements.txt`,
+   starts Uvicorn on Render's `$PORT`, and checks `/api/health`.
+3. Enter the requested secret values in Render's environment setup:
+   `GEMINI_API_KEY`, `CARTESIA_API_KEY`, and `FRONTEND_ORIGINS`. For the last
+   value, you can temporarily use `https://example.vercel.app`; replace it
+   with the real Vercel production origin in step 4. Use only the origin
+   (scheme and hostname), with no path or trailing slash.
+4. Wait for the deploy to finish. Copy the service URL, for example
+   `https://talkchar-backend.onrender.com`, and check
+   `https://YOUR-RENDER-SERVICE.onrender.com/api/health` returns
+   `{"status":"ok"}`.
+
+The Blueprint selects `gemini_api`. To use Groq instead, change
+`LLM_PROVIDER` to `groq` in Render and add `GROQ_API_KEY` there. The app does
+not automatically fail over between providers.
+
+### 3. Deploy the frontend on Vercel
+
+1. In Vercel, choose **Add New → Project**, import the same GitHub repository,
+   and set **Root Directory** to `frontend`.
+2. Use the detected Vite settings: install `npm ci`, build `npm run build`,
+   output directory `dist`.
+3. Add these project environment variables, replacing the host with your
+   Render service hostname:
+
+   ```dotenv
+   VITE_API_BASE_URL=https://YOUR-RENDER-SERVICE.onrender.com
+   VITE_WS_BASE_URL=wss://YOUR-RENDER-SERVICE.onrender.com
+   ```
+
+4. Deploy and copy the Vercel production origin, such as
+   `https://talkchar-ai-interview-studio.vercel.app`.
+5. In Render, replace the temporary `FRONTEND_ORIGINS` value with that exact
+   Vercel origin, save the change, and let Render redeploy.
+
+Vite embeds `VITE_*` values during the build. If you change either URL later,
+redeploy the Vercel frontend. The browser must use `wss://` for WebSockets
+when the site is served over HTTPS.
+
+### 4. Verify the deployed app
+
+- Open the Vercel URL and confirm the setup page loads.
+- Check the Render `/api/health` endpoint returns `{"status":"ok"}`.
+- Start an interview with a text-based PDF and test resume parsing, one
+  WebSocket turn, Cartesia audio, and scorecard evaluation.
+- If setup works but the live interview cannot connect, check the Vercel
+  `VITE_WS_BASE_URL` and Render `FRONTEND_ORIGINS` values.
+
+### Hosting limits and safety
+
+- Render's Free Web Services sleep after 15 minutes without inbound traffic
+  and can take about a minute to wake. This still removes the need to run the
+  server on your computer, but the first visit after idle can be slow. Choose
+  an always-on paid Render instance if you need no cold starts.
+- Sessions are in memory. A restart, redeploy, or sleep can clear an active
+  interview; this demo has no persistent database.
+- The backend currently has no user authentication or per-user quota. Anyone
+  who can use a public deployment may trigger requests using your provider
+  accounts. Keep provider spending limits enabled, avoid sensitive resumes,
+  and don't treat a public demo as a private service.
+- Browser speech recognition support varies by browser. Typed answers remain
+  available when voice input is unsupported.
 
 ## 🧠 How the live interview works
 
