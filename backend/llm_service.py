@@ -5,14 +5,21 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import logging
 import re
-from collections.abc import AsyncIterator
-from typing import Any
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Any, TypeVar
 
 from google.genai import types
 
 try:
-    from .config import get_genai_client, get_settings, resolve_llm_provider
+    from .config import (
+        LLMProvider,
+        Settings,
+        get_genai_client,
+        get_settings,
+        resolve_llm_provider,
+    )
     from .interview_prompts import (
         build_evaluation_prompt,
         build_interview_system_prompt,
@@ -27,7 +34,13 @@ try:
     )
     from .session_store import InterviewSession
 except ImportError:
-    from config import get_genai_client, get_settings, resolve_llm_provider
+    from config import (
+        LLMProvider,
+        Settings,
+        get_genai_client,
+        get_settings,
+        resolve_llm_provider,
+    )
     from interview_prompts import (
         build_evaluation_prompt,
         build_interview_system_prompt,
@@ -46,9 +59,12 @@ _MISSING_COMMA_RE = re.compile(r'"\s+"(text|emotion|pose)"')
 _CLIENT_CACHE: dict[tuple[str, str, str, str], Any] = {}
 _GROQ_CLIENT_CACHE: dict[str, Any] = {}
 _ORIGINAL_GET_GENAI_CLIENT = get_genai_client
+_TRANSIENT_PROVIDER_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+_logger = logging.getLogger(__name__)
+_Result = TypeVar("_Result")
 
 
-def _get_client(provider: str | None = None) -> Any:
+def _get_client(provider: LLMProvider | None = None) -> Any:
     """Reuse a warm google-genai client per provider/credentials while honoring test mocks."""
     if get_genai_client is not _ORIGINAL_GET_GENAI_CLIENT:
         return get_genai_client()
@@ -62,7 +78,7 @@ def _get_client(provider: str | None = None) -> Any:
     )
     client = _CLIENT_CACHE.get(key)
     if client is None:
-        client = get_genai_client()
+        client = get_genai_client(resolved)
         _CLIENT_CACHE[key] = client
     return client
 
@@ -76,6 +92,101 @@ def _get_groq_client(api_key: str) -> Any:
         client = AsyncGroq(api_key=api_key)
         _GROQ_CLIENT_CACHE[api_key] = client
     return client
+
+
+def _provider_status_code(exc: Exception) -> int | None:
+    """Return an HTTP status exposed by a provider SDK exception, if present."""
+    for candidate in (exc, getattr(exc, "response", None)):
+        if candidate is None:
+            continue
+        for attribute in ("status_code", "code", "status"):
+            value = getattr(candidate, attribute, None)
+            if isinstance(value, int):
+                return value
+            if isinstance(value, str):
+                match = re.match(r"\s*(\d{3})\b", value)
+                if match:
+                    return int(match.group(1))
+
+    match = re.search(
+        r"\b(?:HTTP\s*|status(?:_code)?\s*[=: ]\s*)(408|429|500|502|503|504)\b"
+        r"|\b(408|429|500|502|503|504)\s+(?:UNAVAILABLE|INTERNAL|"
+        r"BAD GATEWAY|GATEWAY TIMEOUT|TOO MANY REQUESTS)\b",
+        str(exc),
+        re.IGNORECASE,
+    )
+    if match:
+        return int(match.group(1) or match.group(2))
+    return None
+
+
+def _is_transient_provider_error(exc: Exception) -> bool:
+    """Recognize temporary provider overload, rate limits, and network failures."""
+    if _provider_status_code(exc) in _TRANSIENT_PROVIDER_STATUS_CODES:
+        return True
+    error_name = type(exc).__name__.lower()
+    return any(
+        marker in error_name
+        for marker in (
+            "timeout",
+            "connection",
+            "network",
+            "serviceunavailable",
+            "internalserver",
+            "ratelimit",
+            "toomanyrequests",
+            "resourceexhausted",
+        )
+    )
+
+
+def _fallback_provider(
+    provider: LLMProvider,
+    settings: Settings,
+    exc: Exception,
+) -> LLMProvider | None:
+    """Choose a configured alternate provider only for retryable failures."""
+    if not _is_transient_provider_error(exc):
+        return None
+
+    configured_project = bool(settings.GOOGLE_CLOUD_PROJECT) and (
+        settings.GOOGLE_CLOUD_PROJECT != "your-gcp-project-id"
+    )
+    available: dict[LLMProvider, bool] = {
+        "vertex": configured_project,
+        "gemini_api": bool(settings.GEMINI_API_KEY),
+        "groq": bool(settings.GROQ_API_KEY),
+    }
+    candidates: dict[LLMProvider, tuple[LLMProvider, ...]] = {
+        "vertex": ("groq", "gemini_api"),
+        "gemini_api": ("groq", "vertex"),
+        "groq": ("gemini_api", "vertex"),
+    }
+    for candidate in candidates.get(provider, ()):
+        if available[candidate]:
+            return candidate
+    return None
+
+
+async def _run_with_provider_fallback(
+    provider: LLMProvider,
+    settings: Settings,
+    operation: Callable[[LLMProvider], Awaitable[_Result]],
+) -> _Result:
+    """Run an LLM operation once on a backup after a transient primary failure."""
+    try:
+        return await operation(provider)
+    except Exception as exc:
+        fallback = _fallback_provider(provider, settings, exc)
+        if fallback is None:
+            raise
+        _logger.warning(
+            "LLM provider %s failed transiently (status=%s); switching to %s.",
+            provider,
+            _provider_status_code(exc) or type(exc).__name__,
+            fallback,
+        )
+        return await operation(fallback)
 
 
 def _extract_pdf_text(raw_bytes: bytes) -> str:
@@ -274,35 +385,18 @@ def _build_turn_contents(
     return contents
 
 
-async def parse_resume_pdf(
-    pdf_bytes: bytes,
-    role: str,
-    difficulty: str,
+async def _parse_resume_with_provider(
+    raw_bytes: bytes,
+    prompt: str,
+    settings: Settings,
+    provider: LLMProvider,
 ) -> ResumeBlueprint:
-    """Extract a structured ResumeBlueprint from raw PDF bytes using Vertex AI."""
-    if not isinstance(pdf_bytes, (bytes, bytearray)) or not bytes(pdf_bytes):
-        raise ValueError("Resume PDF bytes must not be empty.")
-    raw_bytes = bytes(pdf_bytes)
-    if not raw_bytes.startswith(b"%PDF"):
-        raise ValueError("Invalid resume file: expected PDF bytes starting with %PDF.")
-
-    cleaned_role = role.strip()
-    if not cleaned_role:
-        raise ValueError("Target role must not be empty.")
-    if difficulty not in DIFFICULTIES:
-        raise ValueError(
-            f"Invalid difficulty {difficulty!r}; expected one of {DIFFICULTIES}."
-        )
-
-    settings = get_settings()
-    provider = resolve_llm_provider(settings)
-    prompt = build_resume_extraction_prompt(cleaned_role, difficulty)
-
+    """Parse a PDF using one selected LLM provider."""
     if provider == "groq":
         resume_text = _extract_pdf_text(raw_bytes)
         groq_client = _get_groq_client(settings.GROQ_API_KEY)
         schema_json = json.dumps(ResumeBlueprint.model_json_schema())
-        resp = await groq_client.chat.completions.create(
+        response = await groq_client.chat.completions.create(
             model=settings.GROQ_EVAL_MODEL,
             messages=[
                 {
@@ -316,7 +410,9 @@ async def parse_resume_pdf(
             response_format={"type": "json_object"},
             temperature=0.2,
         )
-        content = resp.choices[0].message.content if resp.choices else None
+        content = (
+            response.choices[0].message.content if response.choices else None
+        )
         if not content:
             raise RuntimeError("Groq returned an empty response while parsing resume PDF.")
         return ResumeBlueprint.model_validate_json(content)
@@ -327,7 +423,6 @@ async def parse_resume_pdf(
         if provider == "vertex"
         else settings.GEMINI_EVAL_MODEL
     )
-
     response = await client.aio.models.generate_content(
         model=eval_model,
         contents=[
@@ -348,6 +443,38 @@ async def parse_resume_pdf(
     raise RuntimeError(f"{provider} returned an empty response while parsing resume PDF.")
 
 
+async def parse_resume_pdf(
+    pdf_bytes: bytes,
+    role: str,
+    difficulty: str,
+) -> ResumeBlueprint:
+    """Extract a structured resume blueprint, falling back on transient outages."""
+    if not isinstance(pdf_bytes, (bytes, bytearray)) or not bytes(pdf_bytes):
+        raise ValueError("Resume PDF bytes must not be empty.")
+    raw_bytes = bytes(pdf_bytes)
+    if not raw_bytes.startswith(b"%PDF"):
+        raise ValueError("Invalid resume file: expected PDF bytes starting with %PDF.")
+
+    cleaned_role = role.strip()
+    if not cleaned_role:
+        raise ValueError("Target role must not be empty.")
+    if difficulty not in DIFFICULTIES:
+        raise ValueError(
+            f"Invalid difficulty {difficulty!r}; expected one of {DIFFICULTIES}."
+        )
+
+    settings = get_settings()
+    provider = resolve_llm_provider(settings)
+    prompt = build_resume_extraction_prompt(cleaned_role, difficulty)
+    return await _run_with_provider_fallback(
+        provider,
+        settings,
+        lambda selected: _parse_resume_with_provider(
+            raw_bytes, prompt, settings, selected
+        ),
+    )
+
+
 _TENTATIVE_SUFFIX = (
     "\n\nThe candidate paused briefly. Judge from the conversation history whether "
     "their latest message is cut off mid-sentence or mid-thought. If it is clearly "
@@ -358,16 +485,17 @@ _TENTATIVE_SUFFIX = (
 )
 
 
-async def stream_interview_turn(
+async def _stream_interview_turn_with_provider(
     session: InterviewSession,
     user_message: str | None = None,
     is_greeting: bool = False,
     silence_nudge_level: int | None = None,
     tentative: bool = False,
+    *,
+    provider: LLMProvider,
 ) -> AsyncIterator[dict[str, str]]:
-    """Stream validated {text, emotion, pose} sentence dicts for one interview turn."""
+    """Stream one interview turn from a specific LLM provider."""
     settings = get_settings()
-    provider = resolve_llm_provider(settings)
     system_prompt = build_interview_system_prompt(session)
     if tentative:
         system_prompt += _TENTATIVE_SUFFIX
@@ -470,10 +598,58 @@ async def stream_interview_turn(
         raise
 
 
-async def evaluate_interview(session: InterviewSession) -> ScorecardResponse:
-    """Evaluate a completed interview session into a structured ScorecardResponse."""
+async def stream_interview_turn(
+    session: InterviewSession,
+    user_message: str | None = None,
+    is_greeting: bool = False,
+    silence_nudge_level: int | None = None,
+    tentative: bool = False,
+) -> AsyncIterator[dict[str, str]]:
+    """Stream an interview turn, failing over only before any sentence is sent."""
     settings = get_settings()
     provider = resolve_llm_provider(settings)
+    emitted_sentence = False
+    try:
+        async for sentence in _stream_interview_turn_with_provider(
+            session,
+            user_message=user_message,
+            is_greeting=is_greeting,
+            silence_nudge_level=silence_nudge_level,
+            tentative=tentative,
+            provider=provider,
+        ):
+            emitted_sentence = True
+            yield sentence
+    except Exception as exc:
+        if emitted_sentence:
+            raise
+        fallback = _fallback_provider(provider, settings, exc)
+        if fallback is None:
+            raise
+        _logger.warning(
+            "LLM provider %s failed before streaming a sentence (status=%s); "
+            "switching to %s.",
+            provider,
+            _provider_status_code(exc) or type(exc).__name__,
+            fallback,
+        )
+        async for sentence in _stream_interview_turn_with_provider(
+            session,
+            user_message=user_message,
+            is_greeting=is_greeting,
+            silence_nudge_level=silence_nudge_level,
+            tentative=tentative,
+            provider=fallback,
+        ):
+            yield sentence
+
+
+async def _evaluate_interview_with_provider(
+    session: InterviewSession,
+    provider: LLMProvider,
+) -> ScorecardResponse:
+    """Evaluate an interview using one selected LLM provider."""
+    settings = get_settings()
     prompt = build_evaluation_prompt(session)
 
     if provider == "groq":
@@ -520,3 +696,14 @@ async def evaluate_interview(session: InterviewSession) -> ScorecardResponse:
     if response.text:
         return ScorecardResponse.model_validate_json(response.text)
     raise RuntimeError(f"{provider} returned an empty response during interview evaluation.")
+
+
+async def evaluate_interview(session: InterviewSession) -> ScorecardResponse:
+    """Evaluate an interview, falling back on transient provider outages."""
+    settings = get_settings()
+    provider = resolve_llm_provider(settings)
+    return await _run_with_provider_fallback(
+        provider,
+        settings,
+        lambda selected: _evaluate_interview_with_provider(session, selected),
+    )

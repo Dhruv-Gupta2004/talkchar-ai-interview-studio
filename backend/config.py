@@ -153,7 +153,7 @@ def resolve_llm_provider(settings: Settings | None = None) -> LLMProvider:
             "No LLM provider configured. Set one of:\n"
             "  1. GOOGLE_CLOUD_PROJECT=<gcp-project-id> (Vertex AI with ADC)\n"
             "  2. GEMINI_API_KEY=<key> (Gemini Developer API)\n"
-            "  3. GROQ_API_KEY=<key> (Groq Llama fallback)"
+            "  3. GROQ_API_KEY=<key> (Groq backup provider)"
         )
 
     if mode == "vertex" and (
@@ -174,18 +174,25 @@ def resolve_llm_provider(settings: Settings | None = None) -> LLMProvider:
     return mode  # type: ignore[return-value]
 
 
-def get_genai_client() -> genai.Client:
-    """Create a google-genai client for Vertex AI or Gemini Developer API."""
+def get_genai_client(provider: LLMProvider | None = None) -> genai.Client:
+    """Create a google-genai client for the selected Google provider."""
     settings = get_settings()
-    provider = resolve_llm_provider(settings)
-    if provider == "vertex":
+    selected_provider = provider or resolve_llm_provider(settings)
+    if selected_provider == "vertex":
+        if (
+            not settings.GOOGLE_CLOUD_PROJECT
+            or settings.GOOGLE_CLOUD_PROJECT == "your-gcp-project-id"
+        ):
+            raise RuntimeError("Vertex AI requires a real GOOGLE_CLOUD_PROJECT.")
         return genai.Client(
             vertexai=True,
             project=settings.GOOGLE_CLOUD_PROJECT,
             location=settings.GOOGLE_CLOUD_LOCATION,
         )
-    if provider == "gemini_api":
+    if selected_provider == "gemini_api":
+        if not settings.GEMINI_API_KEY:
+            raise RuntimeError("Gemini Developer API requires GEMINI_API_KEY.")
         return genai.Client(api_key=settings.GEMINI_API_KEY)
     raise RuntimeError(
-        "get_genai_client() called while LLM_PROVIDER resolved to 'groq'."
+        f"get_genai_client() cannot create a client for {selected_provider!r}."
     )

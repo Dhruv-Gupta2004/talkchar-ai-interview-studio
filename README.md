@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 ![TalkChar — the AI technical interview studio](./docs/images/talkchar-banner.png)
 
 <p align="center">
@@ -237,10 +236,14 @@ DEBUG_LOG_DIR=debug_logs
 | `groq` | Groq using `GROQ_API_KEY` |
 | `vertex` | Vertex AI using a Google Cloud project and Application Default Credentials |
 
-`auto` chooses **one** provider; it is not failover. If both Gemini and Groq
-keys are set with no project, Gemini wins. Set `LLM_PROVIDER=groq` to select
-Groq explicitly. Model availability can vary by account; change the matching
-model setting if your provider does not offer the default model.
+`auto` prefers Vertex, then Gemini, then Groq. If the selected provider returns
+a transient rate-limit, overload, server, timeout, or connection error, TalkChar
+tries the other configured provider once. Gemini/Vertex can fail over to Groq;
+Groq can fail over to Gemini or Vertex. This does not retry invalid credentials,
+unsupported models, malformed output, or other permanent errors. If both keys
+are set with no project, Gemini is primary and Groq is the backup. Set
+`LLM_PROVIDER=groq` to choose Groq as primary. Model availability can vary by
+account; change the matching model setting if needed.
 
 **Get credentials:** [Gemini API key](https://aistudio.google.com/app/apikey) ·
 [Groq API key](https://console.groq.com/keys) ·
@@ -319,18 +322,21 @@ put real provider keys in frontend variables.
    The config sets `backend` as its root, installs `backend/requirements.txt`,
    starts Uvicorn on Render's `$PORT`, and checks `/api/health`.
 3. Enter the requested secret values in Render's environment setup:
-   `GEMINI_API_KEY`, `CARTESIA_API_KEY`, and `FRONTEND_ORIGINS`. For the last
-   value, you can temporarily use `https://example.vercel.app`; replace it
-   with the real Vercel production origin in step 4. Use only the origin
-   (scheme and hostname), with no path or trailing slash.
+   `GEMINI_API_KEY`, `GROQ_API_KEY`, `CARTESIA_API_KEY`, and
+   `FRONTEND_ORIGINS`. Both LLM keys are needed for automatic outage failover.
+   For `FRONTEND_ORIGINS`, you can temporarily use
+   `https://example.vercel.app`; replace it with the real Vercel production
+   origin in step 4. Use only the origin (scheme and hostname), with no path
+   or trailing slash.
 4. Wait for the deploy to finish. Copy the service URL, for example
    `https://talkchar-backend.onrender.com`, and check
    `https://YOUR-RENDER-SERVICE.onrender.com/api/health` returns
    `{"status":"ok"}`.
 
-The Blueprint selects `gemini_api`. To use Groq instead, change
-`LLM_PROVIDER` to `groq` in Render and add `GROQ_API_KEY` there. The app does
-not automatically fail over between providers.
+The Blueprint selects `auto`, which prefers Gemini when its key is present and
+uses Groq as a backup for transient Gemini outages. Both keys must be present
+in Render for this failover to work. Groq resume parsing requires a PDF with
+selectable text; scanned/image-only resumes need OCR first.
 
 ### 3. Deploy the frontend on Vercel
 
@@ -367,9 +373,10 @@ when the site is served over HTTPS.
 ### Hosting limits and safety
 
 - Render's Free Web Services sleep after 15 minutes without inbound traffic
-  and can take about a minute to wake. This still removes the need to run the
-  server on your computer, but the first visit after idle can be slow. Choose
-  an always-on paid Render instance if you need no cold starts.
+  and can take about a minute to wake. The interview WebSocket now sends a
+  heartbeat while connected to reduce idle disconnects. This does not prevent
+  cold starts before an interview or protect sessions from a restart/redeploy.
+  Choose an always-on paid Render instance if you need no cold starts.
 - Sessions are in memory. A restart, redeploy, or sleep can clear an active
   interview; this demo has no persistent database.
 - The backend currently has no user authentication or per-user quota. Anyone
@@ -475,11 +482,12 @@ the server can send `turn_hold` and leave it uncommitted.
 
 ## ✅ Test and verify
 
-**Provider selection** — local unit tests; no provider call required:
+**Provider selection and outage failover** — local unit tests; no provider
+call required:
 
 ```powershell
 Set-Location 'C:\path\to\talkCharv3\backend'
-.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_config.py" -v
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
 **Frontend lint and production build:**
@@ -504,8 +512,9 @@ and scorecard evaluation. The tests do not replace manual browser testing.
 ## 🔐 Privacy, safety, and current limits
 
 - **Provider traffic:** resumes, answers, and transcript context are sent to
-  the configured LLM provider. Interviewer sentence text is sent to Cartesia
-  for speech synthesis.
+  the primary LLM provider and may be sent to a configured backup during a
+  transient outage. Interviewer sentence text is sent to Cartesia for speech
+  synthesis.
 - **Debug logs:** when enabled, JSONL debug logs can contain transcript text.
   Audio Base64 is omitted from logs. Set `ENABLE_DEBUG_LOGS=false` for local
   privacy and handle any existing logs according to your data policy.
@@ -549,7 +558,8 @@ and scorecard evaluation. The tests do not replace manual browser testing.
 |---|---|
 | `No LLM provider configured` | Confirm a provider key is in `backend/.env`, then restart the backend. |
 | ADC or Vertex error | `auto` may have selected Vertex because a real project is set. For the Gemini API, leave `GOOGLE_CLOUD_PROJECT` blank and use `GEMINI_API_KEY`. |
-| Model unavailable | Check that the selected model ID is available to your account and region; update its model setting. |
+| Gemini reports `503 UNAVAILABLE` | With `LLM_PROVIDER=auto` and both keys configured, TalkChar tries Groq once for resume parsing, interview turns, and evaluation. Check Render logs for a fallback warning; Groq needs selectable PDF text. |
+| Model unavailable | Check that the selected model ID is available to your account and region; update its model setting. Permanent model/configuration errors do not trigger failover. |
 | Groq cannot parse a resume | The PDF may be scanned. Use a text-based PDF or an OCR version. |
 | Browser cannot connect | Check that the backend is running at port `8000` and the frontend URLs are correct. |
 | WebSocket session not found | The backend may have restarted, clearing its in-memory sessions. Start a new interview. |
@@ -560,15 +570,11 @@ and scorecard evaluation. The tests do not replace manual browser testing.
 
 Potential next steps: durable session storage, authentication and authorization,
 restricted CORS and upload limits, explicit retention/deletion controls,
-provider budgets and retry policies, broader browser tests, and evaluation
-quality checks using human-reviewed examples.
+provider budgets, broader browser tests, and evaluation quality checks using
+human-reviewed examples.
 
 ---
 
 <p align="center">
   <strong>Built to make interview practice feel more like a conversation—and to make the engineering behind it easy to understand.</strong>
 </p>
-=======
-# talkchar-ai-interview-studio
-Practice the interview. Hear the conversation. Leave with useful feedback.
->>>>>>> github-new/main

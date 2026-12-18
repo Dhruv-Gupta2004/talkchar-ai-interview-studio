@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 const DEFAULT_WS_BASE_URL = "ws://localhost:8000";
-const MAX_RECONNECT_ATTEMPTS = 5;
+const MAX_RECONNECT_ATTEMPTS = 8;
 const BASE_RECONNECT_DELAY_MS = 500;
 const MAX_RECONNECT_DELAY_MS = 8000;
+const HEARTBEAT_INTERVAL_MS = 25000;
 const MAX_CANCELLED_TURN_IDS = 50;
 const SESSION_NOT_FOUND_CODE = 4404;
 
@@ -269,6 +270,13 @@ export function useInterviewSocket({
       DEFAULT_WS_BASE_URL;
     const wsBase = rawBase.replace(/\/+$/, "");
     const wsUrl = `${wsBase}/ws/interview/${encodeURIComponent(sessionId)}`;
+    let heartbeatTimer = null;
+    const clearHeartbeat = () => {
+      if (heartbeatTimer !== null) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+    };
 
     const connect = () => {
       if (disposed || manualCloseRef.current) {
@@ -296,6 +304,15 @@ export function useInterviewSocket({
         if (disposed || wsRef.current !== ws) return;
         reconnectAttemptRef.current = 0;
         setConnectionStatus("connected");
+        clearHeartbeat();
+        heartbeatTimer = window.setInterval(() => {
+          if (ws.readyState !== WebSocket.OPEN) return;
+          try {
+            ws.send(JSON.stringify({ type: "ping" }));
+          } catch {
+            ws.close();
+          }
+        }, HEARTBEAT_INTERVAL_MS);
       };
 
       ws.onmessage = (event) => {
@@ -364,6 +381,7 @@ export function useInterviewSocket({
       };
 
       ws.onclose = (event) => {
+        clearHeartbeat();
         if (wsRef.current === ws) {
           wsRef.current = null;
         }
@@ -397,6 +415,7 @@ export function useInterviewSocket({
     return () => {
       disposed = true;
       clearReconnectTimer();
+      clearHeartbeat();
       const activeWs = wsRef.current;
       wsRef.current = null;
       if (activeWs) {

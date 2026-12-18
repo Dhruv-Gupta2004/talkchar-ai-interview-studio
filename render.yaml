@@ -11,13 +11,19 @@ services:
       - key: PYTHON_VERSION
         value: 3.12.8
       - key: LLM_PROVIDER
-        value: gemini_api
+        value: auto
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_INTERVIEW_MODEL
         value: gemini-3.5-flash-lite
       - key: GEMINI_EVAL_MODEL
         value: gemini-3.5-flash-lite
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_INTERVIEW_MODEL
+        value: openai/gpt-oss-120b
+      - key: GROQ_EVAL_MODEL
+        value: openai/gpt-oss-120b
       - key: CARTESIA_API_KEY
         sync: false
       - key: CARTESIA_VOICE_ID

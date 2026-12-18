@@ -184,16 +184,20 @@ async def interview_websocket(websocket: WebSocket, session_id: str) -> None:
 
     session = session_store.get_session(session_id)
     if session is None:
+        message = (
+            "Interview session expired or was lost after a backend restart. "
+            "Start a new interview."
+        )
         await websocket.accept()
         await websocket.send_text(
             json.dumps(
                 {
                     "type": "error",
-                    "message": f"Interview session '{session_id}' not found.",
+                    "message": message,
                 }
             )
         )
-        await websocket.close(code=4404, reason="Session not found")
+        await websocket.close(code=4404, reason=message)
         return
 
     await websocket.accept()
@@ -425,6 +429,9 @@ async def interview_websocket(websocket: WebSocket, session_id: str) -> None:
             if spoken:
                 session_store.record_assistant_turn(session_id, spoken, interrupted=True)
         except Exception as exc:
+            spoken = " ".join(s.strip() for s in spoken_sentences if s.strip())
+            if spoken:
+                session_store.record_assistant_turn(session_id, spoken, interrupted=True)
             await _log_event(
                 log_file,
                 "error",
@@ -465,8 +472,12 @@ async def interview_websocket(websocket: WebSocket, session_id: str) -> None:
                 )
                 continue
 
-            await _log_event(log_file, "in", msg)
             msg_type = msg.get("type")
+            if msg_type == "ping":
+                await websocket.send_text(json.dumps({"type": "pong"}))
+                continue
+
+            await _log_event(log_file, "in", msg)
 
             if msg_type == "start_greeting":
                 await _cancel_active_turn()

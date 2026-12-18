@@ -4,7 +4,12 @@ import unittest
 from dataclasses import replace
 from unittest.mock import patch
 
-from config import get_frontend_origins, get_settings, resolve_llm_provider
+from config import (
+    get_frontend_origins,
+    get_genai_client,
+    get_settings,
+    resolve_llm_provider,
+)
 
 
 class ResolveLlmProviderTests(unittest.TestCase):
@@ -52,6 +57,20 @@ class ResolveLlmProviderTests(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError, "requires a real GOOGLE_CLOUD_PROJECT"):
             resolve_llm_provider(settings)
+
+    def test_google_client_can_select_a_configured_backup_provider(self) -> None:
+        settings = replace(
+            self.settings,
+            LLM_PROVIDER="groq",
+            GEMINI_API_KEY="test-gemini-key",
+        )
+        with (
+            patch("config.get_settings", return_value=settings),
+            patch("config.genai.Client") as client_factory,
+        ):
+            get_genai_client("gemini_api")
+
+        client_factory.assert_called_once_with(api_key="test-gemini-key")
 
     def test_auto_reports_missing_llm_credentials(self) -> None:
         settings = replace(
