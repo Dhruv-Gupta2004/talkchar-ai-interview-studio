@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 ![TalkChar — the AI technical interview studio](./docs/images/talkchar-banner.png)
 
 <p align="center">
@@ -484,3 +485,7 @@ quality checks using human-reviewed examples.
 <p align="center">
   <strong>Built to make interview practice feel more like a conversation—and to make the engineering behind it easy to understand.</strong>
 </p>
+=======
+# talkchar-ai-interview-studio
+Practice the interview. Hear the conversation. Leave with useful feedback.
+>>>>>>> github-new/main
